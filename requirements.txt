@@ -1,0 +1,7 @@
+aiogram>=3.13,<4
+aiohttp>=3.9
+aiosqlite>=0.20
+APScheduler>=3.10,<4
+matplotlib>=3.8
+python-dotenv>=1.0
+tzdata
