@@ -15,13 +15,13 @@ async def main():
     rates = await collect_rates()
     for k, v in rates.items():
         print(f"  {k}: {v}")
-    assert rates["usd"] and rates["eur"] and rates["btc_byn"]
+    assert rates["usd"] and rates["eur"] and rates["btc_usd"]
 
     print("\n=== Синтетическая история (20 дней) ===")
     db = Database(":memory:")
     await db.connect()
     random.seed(42)
-    usd, eur, btc = 3.0, 3.3, 180000.0
+    usd, eur, btc = 3.0, 3.3, 90000.0
     today = date.today()
     for i in range(20, 0, -1):
         d = (today - timedelta(days=i)).isoformat()
@@ -33,8 +33,7 @@ async def main():
                 "ts": f"{d}T{'07:05' if slot == 'morning' else '09:55'}:00+00:00",
                 "usd": round(usd * (1 + drift), 4),
                 "eur": round(eur * (1 + drift), 4),
-                "btc_usd": round(btc / usd, 2),
-                "btc_byn": round(btc * (1 + drift), 2),
+                "btc_usd": round(btc * (1 + drift), 2),
                 "usd_src": "bcse", "eur_src": "bcse", "btc_src": "bynex",
             })
     rows = await db.get_range((today - timedelta(days=30)).isoformat())
@@ -47,9 +46,10 @@ async def main():
 
     pr = profitability(rows, 1000, fee_pct=0.2)
     for key, a in pr.items():
+        unit = "USD" if key == "btc" else "BYN"
         print(f"\n  --- {a['name']} ---")
-        print("  " + _strategy_block("intraday", a["intraday"], 1000).replace("\n", "\n  "))
-        print("  " + _strategy_block("overnight", a["overnight"], 1000).replace("\n", "\n  "))
+        print("  " + _strategy_block("intraday", a["intraday"], 1000, unit).replace("\n", "\n  "))
+        print("  " + _strategy_block("overnight", a["overnight"], 1000, unit).replace("\n", "\n  "))
         print(f"  hold: {a['hold']}")
 
     buf = render_chart(rows, 30)

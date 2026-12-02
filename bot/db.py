@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS snapshots (
     usd      REAL,                     -- USD/BYN
     eur      REAL,                     -- EUR/BYN
     btc_usd  REAL,                     -- BTC/USD
-    btc_byn  REAL,                     -- BTC/BYN
+    btc_byn  REAL,                     -- BTC/BYN (удаляется миграцией v3)
     usd_src  TEXT,
     eur_src  TEXT,
     btc_src  TEXT,
@@ -47,6 +47,30 @@ MIGRATIONS: list[str] = [
         created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
     """,  # v2
+    """
+    CREATE TABLE snapshots_new (
+        date     TEXT NOT NULL,
+        slot     TEXT NOT NULL,
+        ts       TEXT NOT NULL,
+        usd      REAL,
+        eur      REAL,
+        btc_usd  REAL,
+        usd_src  TEXT,
+        eur_src  TEXT,
+        btc_src  TEXT,
+        backfill INTEGER NOT NULL DEFAULT 0,
+        anomaly  INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (date, slot)
+    );
+    INSERT INTO snapshots_new
+        (date, slot, ts, usd, eur, btc_usd, usd_src, eur_src, btc_src, backfill, anomaly)
+        SELECT date, slot, ts, usd, eur, btc_usd, usd_src, eur_src, btc_src, backfill, anomaly
+        FROM snapshots;
+    DROP TABLE snapshots;
+    ALTER TABLE snapshots_new RENAME TO snapshots;
+    -- старые BTC-алерты заданы в BYN: отключаем, чтобы не сработали ложно
+    UPDATE alerts SET active = 0 WHERE asset = 'btc';
+    """,  # v3: убрана пара BTC/BYN
 ]
 
 
@@ -88,22 +112,22 @@ class Database:
         if ignore_existing:
             cur = await self.conn.execute(
                 """INSERT OR IGNORE INTO snapshots
-                   (date, slot, ts, usd, eur, btc_usd, btc_byn,
+                   (date, slot, ts, usd, eur, btc_usd,
                     usd_src, eur_src, btc_src, backfill, anomaly)
-                   VALUES (:date, :slot, :ts, :usd, :eur, :btc_usd, :btc_byn,
+                   VALUES (:date, :slot, :ts, :usd, :eur, :btc_usd,
                            :usd_src, :eur_src, :btc_src, :backfill, :anomaly)""",
                 params,
             )
         else:
             cur = await self.conn.execute(
                 """INSERT INTO snapshots
-                   (date, slot, ts, usd, eur, btc_usd, btc_byn,
+                   (date, slot, ts, usd, eur, btc_usd,
                     usd_src, eur_src, btc_src, backfill, anomaly)
-                   VALUES (:date, :slot, :ts, :usd, :eur, :btc_usd, :btc_byn,
+                   VALUES (:date, :slot, :ts, :usd, :eur, :btc_usd,
                            :usd_src, :eur_src, :btc_src, :backfill, :anomaly)
                    ON CONFLICT(date, slot) DO UPDATE SET
                      ts=excluded.ts, usd=excluded.usd, eur=excluded.eur,
-                     btc_usd=excluded.btc_usd, btc_byn=excluded.btc_byn,
+                     btc_usd=excluded.btc_usd,
                      usd_src=excluded.usd_src, eur_src=excluded.eur_src,
                      btc_src=excluded.btc_src, backfill=excluded.backfill,
                      anomaly=excluded.anomaly""",

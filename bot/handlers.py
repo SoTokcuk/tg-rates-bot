@@ -26,7 +26,7 @@ log = logging.getLogger(__name__)
 router = Router()
 START_TIME = time.monotonic()
 
-HELP = """<b>Курсы РБ: USD/EUR (БВФБ) и BTC (BYNEX)</b>
+HELP = """<b>Курсы РБ: USD/EUR (БВФБ) и BTC/USD (BYNEX)</b>
 
 Снимки: 🌅 {morning} и 🌇 {evening} (Минск). В выходные валюты не торгуются — снимается только BTC.
 
@@ -39,7 +39,7 @@ HELP = """<b>Курсы РБ: USD/EUR (БВФБ) и BTC (BYNEX)</b>
 /profit [дней] [сумма] [пресет|комиссия%] — стратегии (30, {amount}, {preset})
 /compare [дней] — сравнение стратегий таблицей
 /export [дней] — CSV со снимками
-/alert usd &gt; 3.05 — уведомить при пересечении порога (usd/eur/btc, &gt; или &lt;)
+/alert usd &gt; 3.05 — уведомить при пересечении порога (usd/eur/btc, &gt; или &lt;; BTC в USD)
 /alerts — список алертов
 /settings [сумма] [пресет] — свои умолчания для /profit
 /subscribe /unsubscribe — рассылка снимков и вечернего графика
@@ -48,7 +48,7 @@ HELP = """<b>Курсы РБ: USD/EUR (БВФБ) и BTC (BYNEX)</b>
 
 <b>Пресеты издержек:</b> bank (спред 1.5%), birzha (0.1% + 0.1%/сторона), bynex (0.3% + 0.25%/сторона), zero. Можно число — своя комиссия %/сторона.
 
-<b>Стратегии:</b> купил утром→продал вечером · шорт (продал утром→откупил вечером) · купил вечером→продал утром · купить и держать.
+<b>Стратегии:</b> купил утром→продал вечером · шорт (продал утром→откупил вечером) · купил вечером→продал утром · купить и держать. Сумма — в BYN для USD/EUR и в USD для BTC.
 """
 
 
@@ -159,13 +159,13 @@ def build_history(rows: list[dict], days: int) -> str:
     data = build_days(rows)
     if not data:
         return "История пуста — подождите первые снимки или /backfill."
-    lines = ["дата   USD у→в       EUR у→в       BTC у→в, тыс"]
+    lines = ["дата   USD у→в       EUR у→в       BTC/USD у→в, тыс"]
     for date, slots in list(data.items())[-days:]:
         cells = [_fmt_date(date)]
         for field, _, _, _ in ASSETS.values():
             mv = slots.get("morning", {}).get(field)
             ev = slots.get("evening", {}).get(field)
-            if field == "btc_byn":
+            if field == "btc_usd":
                 f = lambda v: f"{v / 1000:.1f}" if v else "—"  # noqa: E731
             else:
                 f = lambda v: f"{v:.4f}" if v else "—"  # noqa: E731
@@ -174,14 +174,14 @@ def build_history(rows: list[dict], days: int) -> str:
     return f"<b>История, {days} дн.</b>\n<pre>" + "\n".join(lines) + "</pre>"
 
 
-def _strategy_block(title: str, t: dict | None, amount: float) -> str:
+def _strategy_block(title: str, t: dict | None, amount: float, unit: str = "BYN") -> str:
     if not t:
         return f"<b>{title}</b>\nнедостаточно данных"
     lines = [
         f"<b>{title}</b>",
         f"Сделок: {t['n']} · прибыльных: {t['wins']} ({t['win_pct']:.0f}%) · "
         f"итог: <b>{_pct(t['total_pct'])}</b> · ср/сделку {_pct(t['avg_pct'])}",
-        f"На {amount:g} BYN: <b>{_money(t['fixed_profit'])} BYN</b> · "
+        f"На {amount:g} {unit}: <b>{_money(t['fixed_profit'])} {unit}</b> · "
         f"просадка {t['max_drawdown_pct']:.2f}% · серии +{t['win_streak']}/−{t['loss_streak']}",
         f"Лучшая {_pct(t['best'][1])} ({t['best'][0]}) · худшая {_pct(t['worst'][1])} ({t['worst'][0]})",
     ]
@@ -197,23 +197,24 @@ def build_profit(rows: list[dict], days: int, amount: float,
     if not any(v["intraday"] or v["overnight"] for v in pr.values()):
         return "Недостаточно данных: нужны утренние и вечерние снимки (или /backfill)."
     parts = [f"<b>Прибыльность за {days} дн.</b>\n"
-             f"Сумма {amount:g} BYN · издержки: {desc}"]
-    for a in pr.values():
+             f"Сумма {amount:g} (BYN для USD/EUR, USD для BTC) · издержки: {desc}"]
+    for key, a in pr.items():
+        unit = "USD" if key == "btc" else "BYN"
         block = [f"\n━━━ <b>{a['name']}</b> ━━━"]
         if a["skipped"]:
             block.append(f"<i>пропущено сделок (разные источники/бэкфилл/аномалии): {a['skipped']}</i>")
-        block.append(_strategy_block("🌅→🌇 Купил утром, продал вечером", a["intraday"], amount))
-        block.append(_strategy_block("📉 Шорт: продал утром, откупил вечером", a["short"], amount))
-        block.append(_strategy_block("🌇→🌅 Купил вечером, продал утром", a["overnight"], amount))
+        block.append(_strategy_block("🌅→🌇 Купил утром, продал вечером", a["intraday"], amount, unit))
+        block.append(_strategy_block("📉 Шорт: продал утром, откупил вечером", a["short"], amount, unit))
+        block.append(_strategy_block("🌇→🌅 Купил вечером, продал утром", a["overnight"], amount, unit))
         if a["hold"]:
             h = a["hold"]
             block.append(
                 f"<b>📦 Купить и держать</b> ({_fmt_date(h['from'])} → {_fmt_date(h['to'])}): "
-                f"{_pct(h['pct'])} ({_money(h['profit'])} BYN)"
+                f"{_pct(h['pct'])} ({_money(h['profit'])} {unit})"
             )
         parts.append("\n".join(block))
     parts.append("\n<i>Покупка по ask, продажа по bid (спред) + комиссия на сторону. "
-                 "BTC — пара BTC/BYN (BYNEX). Overnight между соседними торговыми днями.</i>")
+                 "BTC — пара BTC/USD (BYNEX), прибыль в USD. Overnight между соседними торговыми днями.</i>")
     return "\n".join(parts)
 
 
@@ -328,11 +329,11 @@ async def cmd_export(message: Message, db: Database, cfg: Config, command: Comma
         return
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["date", "slot", "ts", "usd", "eur", "btc_usd", "btc_byn",
+    w.writerow(["date", "slot", "ts", "usd", "eur", "btc_usd",
                 "usd_src", "eur_src", "btc_src", "backfill", "anomaly"])
     for r in rows:
         w.writerow([r.get(k) for k in ("date", "slot", "ts", "usd", "eur", "btc_usd",
-                                       "btc_byn", "usd_src", "eur_src", "btc_src",
+                                       "usd_src", "eur_src", "btc_src",
                                        "backfill", "anomaly")])
     await message.answer_document(
         BufferedInputFile(buf.getvalue().encode("utf-8"), filename=f"rates_{days}d.csv"),
@@ -360,7 +361,7 @@ async def cmd_settings(message: Message, db: Database, cfg: Config, command: Com
     preset = s.get("preset") or f"{cfg.fee_pct:g}% (из .env)"
     await message.answer(
         f"⚙️ <b>Ваши умолчания для /profit</b>\n"
-        f"Сумма: <b>{amount:g} BYN</b>\nИздержки: <b>{preset}</b>\n\n"
+        f"Сумма: <b>{amount:g}</b> (BYN для USD/EUR, USD для BTC)\nИздержки: <b>{preset}</b>\n\n"
         f"Сменить: /settings 2000 bynex\nИли выберите пресет кнопками:",
         reply_markup=preset_menu(),
     )
@@ -370,7 +371,7 @@ async def cmd_settings(message: Message, db: Database, cfg: Config, command: Com
 async def cmd_alert(message: Message, db: Database, command: CommandObject):
     args = (command.args or "").split()
     if len(args) != 3 or args[0] not in ("usd", "eur", "btc") or args[1] not in (">", "<"):
-        await message.answer("Формат: /alert usd &gt; 3.05\nАктивы: usd, eur, btc (BTC в BYN). Пример: /alert btc &lt; 170000")
+        await message.answer("Формат: /alert usd &gt; 3.05\nАктивы: usd, eur, btc (BTC в USD). Пример: /alert btc &gt; 90000")
         return
     try:
         value = float(args[2])
@@ -476,7 +477,7 @@ async def cb_menu(cb: CallbackQuery, db: Database, cfg: Config):
         amount = s.get("amount") or cfg.default_amount
         preset = s.get("preset") or f"{cfg.fee_pct:g}% (из .env)"
         await cb.message.answer(
-            f"⚙️ Сумма: <b>{amount:g} BYN</b> · издержки: <b>{preset}</b>\n"
+            f"⚙️ Сумма: <b>{amount:g}</b> (BYN для USD/EUR, USD для BTC) · издержки: <b>{preset}</b>\n"
             f"Сменить: /settings 2000 bynex · пресет кнопками:",
             reply_markup=preset_menu())
     elif action == "alerts":

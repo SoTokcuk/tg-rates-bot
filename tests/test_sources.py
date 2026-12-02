@@ -39,13 +39,13 @@ def test_parse_nbrb_scale():
 
 def test_parse_bynex():
     out = parse_bynex(json.loads((FIX / "bynex.json").read_text()))
-    assert out["btc_byn"] == pytest.approx(181390.165)
     assert out["btc_usd"] == pytest.approx(59694.09)
+    assert set(out) == {"btc_usd"}
 
 
 def test_parse_bynex_missing_pair():
     with pytest.raises(ValueError):
-        parse_bynex([{"code": "BTC-USD", "price": 1}])
+        parse_bynex([{"code": "BTC-BYN", "price": 1}])
 
 
 def test_num_formats():

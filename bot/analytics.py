@@ -12,10 +12,11 @@ from collections import OrderedDict
 from datetime import datetime
 
 # актив -> (поле значения, имя, точность, поле источника)
+# USD/EUR — в BYN, BTC — в USD (пара BTC/USD).
 ASSETS = OrderedDict(
     usd=("usd", "USD/BYN", 4, "usd_src"),
     eur=("eur", "EUR/BYN", 4, "eur_src"),
-    btc=("btc_byn", "BTC/BYN", 2, "btc_src"),
+    btc=("btc_usd", "BTC/USD", 2, "btc_src"),
 )
 
 # пресет: спред round-trip %, комиссия на сторону %
@@ -176,7 +177,7 @@ def _trade_stats(trades: list[tuple[str, float]], amount: float) -> dict | None:
 
 def profitability(rows: list[dict], amount: float,
                   spread_pct: float = 0.0, fee_pct: float = 0.0) -> dict:
-    """Стратегии для каждого актива (всё в BYN).
+    """Стратегии для каждого актива (USD/EUR — в BYN, BTC — в USD).
 
     intraday  — купить утром (ask), продать вечером (bid) того же дня;
     short     — продать утром, откупить вечером (без стоимости займа);

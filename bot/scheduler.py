@@ -41,7 +41,7 @@ def _anomalies(prev: dict | None, rates: dict) -> list[str]:
         return []
     bad = []
     for field, threshold in (("usd", ANOMALY_FX_PCT), ("eur", ANOMALY_FX_PCT),
-                             ("btc_byn", ANOMALY_BTC_PCT)):
+                             ("btc_usd", ANOMALY_BTC_PCT)):
         p, c = prev.get(field), rates.get(field)
         if p and c and abs(c / p - 1) * 100 > threshold:
             bad.append(field)
@@ -102,12 +102,11 @@ def format_snapshot(rates: dict, cfg: Config, slot: str) -> str:
     else:
         src_fx = None
         lines.append("<i>Выходной — валюты на БВФБ не торгуются</i>")
-    if rates.get("btc_byn"):
-        btc_note = "" if rates["btc_src"] == "bynex" else " (расчётный)"
-        lines.append(f"BTC/BYN: <b>{rates['btc_byn']:,.2f}</b>{btc_note}".replace(",", " "))
     if rates.get("btc_usd"):
-        lines.append(f"BTC/USD: {rates['btc_usd']:,.2f}".replace(",", " "))
-    src_btc = {"bynex": "BYNEX", "binance_hist": "Binance (история)", "coingecko_hist": "CoinGecko (история)"}.get(rates.get("btc_src"), rates.get("btc_src"))
+        lines.append(f"BTC/USD: <b>{rates['btc_usd']:,.2f}</b>".replace(",", " "))
+    src_btc = {"bynex": "BYNEX", "binance": "Binance", "coingecko": "CoinGecko",
+               "binance_hist": "Binance (история)",
+               "coingecko_hist": "CoinGecko (история)"}.get(rates.get("btc_src"), rates.get("btc_src"))
     srcs = " · ".join(s for s in (src_fx, f"BTC: {src_btc}" if src_btc else None) if s)
     if srcs:
         lines.append(f"<i>{srcs}</i>")
@@ -128,7 +127,7 @@ async def broadcast(bot: Bot, db: Database, text: str) -> None:
 async def check_alerts(bot: Bot, db: Database, rates: dict) -> int:
     """Сработать и погасить алерты по текущим курсам. Вернёт число сработавших."""
     fired = 0
-    fields = {"usd": "usd", "eur": "eur", "btc": "btc_byn"}
+    fields = {"usd": "usd", "eur": "eur", "btc": "btc_usd"}
     for a in await db.active_alerts():
         value = rates.get(fields[a["asset"]])
         if not value:
@@ -137,11 +136,12 @@ async def check_alerts(bot: Bot, db: Database, rates: dict) -> int:
         if hit:
             fired += 1
             await db.deactivate_alert(a["id"])
+            prec = 2 if a["asset"] == "btc" else 4
             try:
                 await bot.send_message(
                     a["user_id"],
                     f"🔔 <b>Алерт #{a['id']}</b>: {a['asset'].upper()} {a['op']} {a['value']:g}\n"
-                    f"Текущий курс: <b>{value:,.4f}</b>\n<i>Алерт сработал и отключён.</i>".replace(",", " "),
+                    f"Текущий курс: <b>{value:,.{prec}f}</b>\n<i>Алерт сработал и отключён.</i>".replace(",", " "),
                 )
             except Exception:  # noqa: BLE001
                 log.warning("Алерт %s: не удалось отправить %s", a["id"], a["user_id"])

@@ -2,10 +2,10 @@
 
 USD/EUR: биржевые цены последних сделок БВФБ (bcse.by),
          запасной вариант - официальный курс НБРБ (api.nbrb.by).
-BTC:     BYNEX (bynex.io) - прямая пара BTC/BYN с белорусской криптобиржи.
+BTC:     BYNEX (bynex.io) - пара BTC/USD с белорусской криптобиржи.
          Публичного API нет, но фронтенд ходит в открытый JSON
          /exchange/ru/api/rate/market - его и используем.
-         Запасной вариант - Binance BTCUSDT (BTC/BYN тогда расчётный).
+         Запасной вариант - Binance BTCUSDT, затем CoinGecko.
 
 Парсеры вынесены в чистые функции (parse_*) — покрываются тестами на фикстурах.
 """
@@ -73,16 +73,11 @@ def parse_nbrb(data: list[dict]) -> dict[str, float]:
 
 
 def parse_bynex(data: list[dict]) -> dict[str, float]:
-    """Курсы BYNEX: прямые BTC/BYN и BTC/USD (цена последней сделки)."""
-    out: dict[str, float] = {}
+    """Курс BYNEX: BTC/USD (цена последней сделки)."""
     for item in data:
-        if item.get("code") == "BTC-BYN" and item.get("price"):
-            out["btc_byn"] = float(item["price"])
-        elif item.get("code") == "BTC-USD" and item.get("price"):
-            out["btc_usd"] = float(item["price"])
-    if "btc_byn" not in out:
-        raise ValueError("BYNEX не вернул пару BTC-BYN")
-    return out
+        if item.get("code") == "BTC-USD" and item.get("price"):
+            return {"btc_usd": float(item["price"])}
+    raise ValueError("BYNEX не вернул пару BTC-USD")
 
 
 async def fetch_bcse(session: aiohttp.ClientSession) -> dict[str, float]:
@@ -136,23 +131,20 @@ async def collect_rates(include_fx: bool = True) -> dict:
                 usd, eur = fx["usd"], fx["eur"]
                 fx_src = "nbrb"
 
-        btc_byn = btc_usd = None
+        btc_usd = None
         try:
             btc = await fetch_bynex(session)
-            btc_byn = btc["btc_byn"]
-            btc_usd = btc.get("btc_usd") or (round(btc_byn / usd, 2) if usd else None)
+            btc_usd = btc["btc_usd"]
             btc_src = "bynex"
         except Exception as e:  # noqa: BLE001
             log.warning("BYNEX недоступен (%s), беру Binance/CoinGecko", e)
             btc_usd, btc_src = await fetch_btc_fallback(session)
-            btc_byn = round(btc_usd * usd, 2) if usd else None  # расчётный
 
     return {
         "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "usd": usd,
         "eur": eur,
         "btc_usd": btc_usd,
-        "btc_byn": btc_byn,
         "usd_src": fx_src,
         "eur_src": fx_src,
         "btc_src": btc_src,

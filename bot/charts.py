@@ -39,15 +39,15 @@ def render_chart(rows: list[dict], days: int) -> io.BytesIO | None:
     ax1.legend(fontsize=8, ncol=2)
     ax1.grid(alpha=0.3)
 
-    morning, evening, _ = asset_series(data, "btc_byn")
+    morning, evening, _ = asset_series(data, "btc_usd")
     for pts, mark, suffix in ((morning, "o", "утро"), (evening, "s", "вечер")):
         if pts:
             xs = [datetime.strptime(d, "%Y-%m-%d") for d, _ in pts]
             ys = [v / 1000 for _, v in pts]
-            ax2.plot(xs, ys, marker=mark, markersize=4, label=f"BTC/BYN {suffix}",
+            ax2.plot(xs, ys, marker=mark, markersize=4, label=f"BTC/USD {suffix}",
                      color="#f57f17", alpha=0.9 if suffix == "утро" else 0.55,
                      linestyle="-" if suffix == "утро" else "--")
-    ax2.set_ylabel("BTC/BYN, тыс.")
+    ax2.set_ylabel("BTC/USD, тыс.")
     ax2.legend(fontsize=8)
     ax2.grid(alpha=0.3)
 

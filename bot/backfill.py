@@ -1,4 +1,4 @@
-"""Бэкфилл истории: НБРБ (официальные USD/EUR) + Binance/CoinGecko (BTC).
+"""Бэкфилл истории: НБРБ (официальные USD/EUR) + Binance/CoinGecko (BTC/USD).
 
 Снимки помечаются backfill=1 и источниками *_hist:
 - внутридневные сделки по ним не считаются (официальный курс один на день);
@@ -46,7 +46,7 @@ async def backfill(db: Database, cfg: Config, days: int = 365) -> dict:
                 ok = await db.save_snapshot(d, slot, {
                     "ts": f"{d}T00:00:00+00:00",
                     "usd": usd, "eur": eur,
-                    "btc_usd": None, "btc_byn": None,
+                    "btc_usd": None,
                     "usd_src": "nbrb_hist", "eur_src": "nbrb_hist", "btc_src": None,
                 }, backfill=1, ignore_existing=True)
                 added["fx"] += int(ok)
@@ -83,7 +83,6 @@ async def backfill(db: Database, cfg: Config, days: int = 365) -> dict:
             btc_src = "coingecko_hist"
 
         for (d, slot), btc_usd in btc_points.items():
-            usd = usd_hist.get(d)
             row = await db.get_snapshot(d, slot)
             if row is not None:
                 # живой или уже заполненный снимок не трогаем; дописываем BTC в backfill-FX
@@ -91,10 +90,9 @@ async def backfill(db: Database, cfg: Config, days: int = 365) -> dict:
                     continue
             await db.save_snapshot(d, slot, {
                 "ts": f"{d}T00:00:00+00:00",
-                "usd": row["usd"] if row else usd,
+                "usd": row["usd"] if row else usd_hist.get(d),
                 "eur": row["eur"] if row else eur_hist.get(d),
                 "btc_usd": btc_usd,
-                "btc_byn": round(btc_usd * usd, 2) if usd else None,
                 "usd_src": row["usd_src"] if row else "nbrb_hist",
                 "eur_src": row["eur_src"] if row else "nbrb_hist",
                 "btc_src": btc_src,

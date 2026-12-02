@@ -9,7 +9,7 @@ from bot.analytics import (
 def _row(date, slot, usd=None, eur=None, btc=None, src="bcse", btc_src="bynex",
          backfill=0, anomaly=0):
     return {"date": date, "slot": slot, "usd": usd, "eur": eur,
-            "btc_usd": None, "btc_byn": btc,
+            "btc_usd": btc,
             "usd_src": src if usd else None, "eur_src": src if eur else None,
             "btc_src": btc_src if btc else None,
             "backfill": backfill, "anomaly": anomaly}
