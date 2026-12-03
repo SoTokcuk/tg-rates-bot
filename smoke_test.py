@@ -5,9 +5,9 @@ from datetime import date, timedelta
 
 from bot.sources import collect_rates
 from bot.db import Database
-from bot.analytics import stats, profitability
+from bot.analytics import stats
 from bot.charts import render_chart
-from bot.handlers import _strategy_block
+from bot.handlers import build_history, build_stats
 
 
 async def main():
@@ -39,18 +39,13 @@ async def main():
     rows = await db.get_range((today - timedelta(days=30)).isoformat())
     print(f"  снимков: {len(rows)}")
 
-    st = stats(rows)
-    for key, s in st.items():
+    pr = stats(rows)
+    for s in pr.values():
         print(f"  {s['name']}: change {s['change_pct']:+.2f}%, "
               f"avg intraday {s['avg_intraday_pct']:+.3f}%, vol {s['volatility_pct']:.3f}%")
 
-    pr = profitability(rows, 1000, fee_pct=0.2)
-    for key, a in pr.items():
-        unit = "USD" if key == "btc" else "BYN"
-        print(f"\n  --- {a['name']} ---")
-        print("  " + _strategy_block("intraday", a["intraday"], 1000, unit).replace("\n", "\n  "))
-        print("  " + _strategy_block("overnight", a["overnight"], 1000, unit).replace("\n", "\n  "))
-        print(f"  hold: {a['hold']}")
+    assert len(build_history(rows, 30)) < 4096
+    assert len(build_stats(rows, 30)) < 4096
 
     buf = render_chart(rows, 30)
     assert buf and buf.getbuffer().nbytes > 10000

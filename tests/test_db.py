@@ -1,4 +1,4 @@
-"""Тесты БД: миграции со старой схемы, снимки, настройки, алерты."""
+"""Тесты БД: миграции со старой схемы, снимки, алерты."""
 import asyncio
 
 import aiosqlite
@@ -29,9 +29,7 @@ def test_migration_from_old_schema(tmp_path):
         assert row["backfill"] == 0 and row["anomaly"] == 0
         # v3: пара BTC/BYN удалена из схемы
         assert "btc_byn" not in row
-        # новые таблицы на месте
-        await db.set_settings(1, amount=500, preset="bank")
-        assert (await db.get_settings(1))["preset"] == "bank"
+        # алерты работают
         aid = await db.add_alert(1, "usd", ">", 3.05)
         assert len(await db.active_alerts()) == 1
         await db.deactivate_alert(aid, user_id=1)
@@ -74,6 +72,11 @@ def test_migration_v3_drops_btc_byn_and_disables_btc_alerts(tmp_path):
         assert row["btc_usd"] == 90000
         assert row["usd"] == 3.0
         assert [a["asset"] for a in await db.user_alerts(1)] == ["usd"]
+        # v4: таблица настроек прибыльности удалена
+        async with db.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='user_settings'"
+        ) as cur:
+            assert await cur.fetchone() is None
         await db.close()
 
     _run(scenario())
@@ -94,19 +97,6 @@ def test_snapshot_upsert_and_ignore(tmp_path):
         await db.save_snapshot("2026-11-20", "morning", rates2)
         assert (await db.get_snapshot("2026-11-20", "morning"))["usd"] == 9.9
         assert await db.count_snapshots() == 1
-        await db.close()
-
-    _run(scenario())
-
-
-def test_settings_partial_update(tmp_path):
-    async def scenario():
-        db = Database(str(tmp_path / "t.db"))
-        await db.connect()
-        await db.set_settings(7, amount=1000)
-        await db.set_settings(7, preset="bynex")
-        s = await db.get_settings(7)
-        assert s["amount"] == 1000 and s["preset"] == "bynex"
         await db.close()
 
     _run(scenario())

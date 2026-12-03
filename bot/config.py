@@ -20,8 +20,6 @@ class Config:
     morning: tuple[int, int]
     evening: tuple[int, int]
     db_path: str
-    fee_pct: float
-    default_amount: float
     admin_id: int | None
     alert_check_minutes: int
     backfill_on_start: bool
@@ -52,8 +50,6 @@ def load_config() -> Config:
         morning=_parse_hhmm(os.getenv("MORNING_TIME", "10:05")),
         evening=_parse_hhmm(os.getenv("EVENING_TIME", "12:55")),
         db_path=os.getenv("DB_PATH", "rates.db"),
-        fee_pct=float(os.getenv("FEE_PCT", "0")),
-        default_amount=float(os.getenv("DEFAULT_AMOUNT", "1000")),
         admin_id=int(admin) if admin else None,
         alert_check_minutes=int(os.getenv("ALERT_CHECK_MINUTES", "30")),
         backfill_on_start=os.getenv("BACKFILL_ON_START", "1") == "1",

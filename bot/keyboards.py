@@ -1,44 +1,51 @@
-"""Inline-клавиатуры бота."""
+"""Inline-клавиатуры бота: меню работает в одном редактируемом сообщении."""
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+PERIODS = (7, 30, 90, 365)
+
+
+def _btn(text: str, data: str) -> InlineKeyboardButton:
+    return InlineKeyboardButton(text=text, callback_data=data)
 
 
 def main_menu() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="📅 Сегодня", callback_data="menu:today"),
-         InlineKeyboardButton(text="📡 Сейчас", callback_data="menu:now")],
-        [InlineKeyboardButton(text="📊 Статистика", callback_data="menu:stats"),
-         InlineKeyboardButton(text="📈 График", callback_data="menu:chart")],
-        [InlineKeyboardButton(text="💰 Прибыль", callback_data="menu:profit"),
-         InlineKeyboardButton(text="⚖️ Сравнение", callback_data="menu:compare")],
-        [InlineKeyboardButton(text="📜 История", callback_data="menu:history"),
-         InlineKeyboardButton(text="⚙️ Настройки", callback_data="menu:settings")],
-        [InlineKeyboardButton(text="🔔 Алерты", callback_data="menu:alerts"),
-         InlineKeyboardButton(text="🔕 Подписка вкл/выкл", callback_data="menu:subscribe")],
+        [_btn("📅 Сегодня", "ui:today"), _btn("📡 Сейчас", "ui:now")],
+        [_btn("📊 Статистика", "ui:stats:30"), _btn("📈 График", "ui:chart:30")],
+        [_btn("📜 История", "ui:history:7"), _btn("🔔 Алерты", "ui:alerts")],
+        [_btn("📣 Подписка", "ui:subscribe"), _btn("ℹ️ Помощь", "ui:help")],
+        [_btn("✖️ Закрыть", "ui:close")],
     ])
 
 
-def period_menu(view: str) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text=str(d), callback_data=f"period:{view}:{d}")
-         for d in (7, 30, 90, 365)],
-        [InlineKeyboardButton(text="⬅️ Меню", callback_data="menu:back")],
-    ])
+def nav_menu(refresh: str | None = None) -> InlineKeyboardMarkup:
+    """Кнопки под разделом: обновить (опционально), в меню, закрыть."""
+    row = []
+    if refresh:
+        row.append(_btn("🔄 Обновить", refresh))
+    row += [_btn("⬅️ Меню", "ui:menu"), _btn("✖️ Закрыть", "ui:close")]
+    return InlineKeyboardMarkup(inline_keyboard=[row])
 
 
-def preset_menu() -> InlineKeyboardMarkup:
+def period_menu(view: str, days: int) -> InlineKeyboardMarkup:
+    """Выбор периода + навигация; выбранный период отмечен галочкой."""
+    row = [
+        _btn(f"✅ {d}" if d == days else str(d), f"ui:{view}:{d}")
+        for d in PERIODS
+    ]
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🏦 Банк", callback_data="preset:bank"),
-         InlineKeyboardButton(text="📈 Биржа", callback_data="preset:birzha")],
-        [InlineKeyboardButton(text="₿ BYNEX", callback_data="preset:bynex"),
-         InlineKeyboardButton(text="0️⃣ Без издержек", callback_data="preset:zero")],
+        row,
+        [_btn("⬅️ Меню", "ui:menu"), _btn("✖️ Закрыть", "ui:close")],
     ])
 
 
 def alerts_menu(alerts: list[dict]) -> InlineKeyboardMarkup:
     rows = [
-        [InlineKeyboardButton(
+        [_btn(
             text=f"❌ #{a['id']} {a['asset'].upper()} {a['op']} {a['value']:g}",
-            callback_data=f"alertdel:{a['id']}")]
+            data=f"alertdel:{a['id']}",
+        )]
         for a in alerts
     ]
-    return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+    rows.append([_btn("⬅️ Меню", "ui:menu"), _btn("✖️ Закрыть", "ui:close")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)

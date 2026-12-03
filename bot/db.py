@@ -1,4 +1,4 @@
-"""Хранение снимков, подписчиков, настроек и алертов в SQLite.
+"""Хранение снимков, подписчиков и алертов в SQLite.
 
 Схема версионируется через PRAGMA user_version и набор миграций.
 """
@@ -71,6 +71,7 @@ MIGRATIONS: list[str] = [
     -- старые BTC-алерты заданы в BYN: отключаем, чтобы не сработали ложно
     UPDATE alerts SET active = 0 WHERE asset = 'btc';
     """,  # v3: убрана пара BTC/BYN
+    "DROP TABLE IF EXISTS user_settings;",  # v4: расчёт прибыльности удалён
 ]
 
 
@@ -176,27 +177,6 @@ class Database:
     async def subscribers(self) -> list[int]:
         async with self.conn.execute("SELECT chat_id FROM subscribers") as cur:
             return [r["chat_id"] for r in await cur.fetchall()]
-
-    # ---------- настройки пользователя ----------
-
-    async def get_settings(self, user_id: int) -> dict:
-        async with self.conn.execute(
-            "SELECT * FROM user_settings WHERE user_id=?", (user_id,)
-        ) as cur:
-            row = await cur.fetchone()
-            return dict(row) if row else {}
-
-    async def set_settings(self, user_id: int, amount: float | None = None,
-                           preset: str | None = None) -> None:
-        await self.conn.execute(
-            """INSERT INTO user_settings (user_id, amount, preset)
-               VALUES (?, ?, ?)
-               ON CONFLICT(user_id) DO UPDATE SET
-                 amount=COALESCE(excluded.amount, amount),
-                 preset=COALESCE(excluded.preset, preset)""",
-            (user_id, amount, preset),
-        )
-        await self.conn.commit()
 
     # ---------- алерты ----------
 

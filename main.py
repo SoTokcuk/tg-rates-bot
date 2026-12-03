@@ -7,6 +7,7 @@ import logging
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
+from aiogram.types import BotCommand
 
 from bot.backfill import backfill
 from bot.config import load_config
@@ -20,6 +21,23 @@ logging.basicConfig(
 )
 log = logging.getLogger("main")
 
+COMMANDS = [
+    BotCommand(command="start", description="Меню и кнопки разделов"),
+    BotCommand(command="help", description="Справка по командам"),
+    BotCommand(command="today", description="Снимки за сегодня"),
+    BotCommand(command="now", description="Текущие курсы"),
+    BotCommand(command="history", description="История утро → вечер"),
+    BotCommand(command="stats", description="Статистика и волатильность"),
+    BotCommand(command="chart", description="График динамики"),
+    BotCommand(command="export", description="CSV со снимками"),
+    BotCommand(command="alert", description="Создать алерт по курсу"),
+    BotCommand(command="alerts", description="Мои алерты"),
+    BotCommand(command="subscribe", description="Подписка на снимки"),
+    BotCommand(command="unsubscribe", description="Отписаться от рассылки"),
+    BotCommand(command="backfill", description="Заполнить историю (админ)"),
+    BotCommand(command="status", description="Статус бота (админ)"),
+]
+
 
 async def main() -> None:
     cfg = load_config()
@@ -27,6 +45,8 @@ async def main() -> None:
     await db.connect()
 
     bot = Bot(cfg.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    await bot.set_my_commands(COMMANDS)
+    log.info("Список команд установлен (%d шт.)", len(COMMANDS))
     dp = Dispatcher()
     dp.include_router(router)
     # зависимости для хендлеров (aiogram пробрасывает их по имени параметра)
