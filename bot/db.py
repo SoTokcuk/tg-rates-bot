@@ -1,10 +1,15 @@
-"""Хранение снимков, подписчиков и алертов в SQLite.
+"""Хранение снимков, активов, подписчиков и алертов в SQLite.
 
-Схема версионируется через PRAGMA user_version и набор миграций.
+Снимок — набор котировок (date, slot, asset). Схема версионируется через
+PRAGMA user_version и набор миграций.
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 import aiosqlite
+
+from .assets import CATALOG, DEFAULT_TRACKED
 
 BASE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS snapshots (
@@ -72,7 +77,40 @@ MIGRATIONS: list[str] = [
     UPDATE alerts SET active = 0 WHERE asset = 'btc';
     """,  # v3: убрана пара BTC/BYN
     "DROP TABLE IF EXISTS user_settings;",  # v4: расчёт прибыльности удалён
+    """
+    CREATE TABLE IF NOT EXISTS quotes (
+        date     TEXT NOT NULL,
+        slot     TEXT NOT NULL,            -- morning | evening
+        asset    TEXT NOT NULL,            -- ключ из bot.assets
+        value    REAL NOT NULL,
+        src      TEXT,
+        ts       TEXT NOT NULL,
+        backfill INTEGER NOT NULL DEFAULT 0,
+        anomaly  INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (date, slot, asset)
+    );
+    CREATE INDEX IF NOT EXISTS idx_quotes_date ON quotes(date);
+    CREATE INDEX IF NOT EXISTS idx_quotes_asset ON quotes(asset, date);
+    CREATE TABLE IF NOT EXISTS tracked_assets (
+        asset    TEXT PRIMARY KEY,
+        added_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    INSERT OR IGNORE INTO tracked_assets (asset) VALUES ('usd'), ('eur'), ('btc_usd');
+    INSERT OR IGNORE INTO quotes (date, slot, asset, value, src, ts, backfill, anomaly)
+        SELECT date, slot, 'usd', usd, usd_src, ts, backfill, anomaly
+        FROM snapshots WHERE usd IS NOT NULL;
+    INSERT OR IGNORE INTO quotes (date, slot, asset, value, src, ts, backfill, anomaly)
+        SELECT date, slot, 'eur', eur, eur_src, ts, backfill, anomaly
+        FROM snapshots WHERE eur IS NOT NULL;
+    INSERT OR IGNORE INTO quotes (date, slot, asset, value, src, ts, backfill, anomaly)
+        SELECT date, slot, 'btc_usd', btc_usd, btc_src, ts, backfill, anomaly
+        FROM snapshots WHERE btc_usd IS NOT NULL;
+    """,  # v5: произвольные активы (quotes) + выбранные активы
 ]
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 class Database:
@@ -105,62 +143,119 @@ class Database:
     # ---------- снимки ----------
 
     async def save_snapshot(self, date: str, slot: str, rates: dict,
-                            backfill: int = 0, anomaly: int = 0,
+                            backfill: int = 0,
                             ignore_existing: bool = False) -> bool:
-        """Вернёт False, если снимок уже был и ignore_existing=True."""
-        params = {"date": date, "slot": slot, "backfill": backfill,
-                  "anomaly": anomaly, **rates}
-        if ignore_existing:
-            cur = await self.conn.execute(
-                """INSERT OR IGNORE INTO snapshots
-                   (date, slot, ts, usd, eur, btc_usd,
-                    usd_src, eur_src, btc_src, backfill, anomaly)
-                   VALUES (:date, :slot, :ts, :usd, :eur, :btc_usd,
-                           :usd_src, :eur_src, :btc_src, :backfill, :anomaly)""",
-                params,
-            )
-        else:
-            cur = await self.conn.execute(
-                """INSERT INTO snapshots
-                   (date, slot, ts, usd, eur, btc_usd,
-                    usd_src, eur_src, btc_src, backfill, anomaly)
-                   VALUES (:date, :slot, :ts, :usd, :eur, :btc_usd,
-                           :usd_src, :eur_src, :btc_src, :backfill, :anomaly)
-                   ON CONFLICT(date, slot) DO UPDATE SET
-                     ts=excluded.ts, usd=excluded.usd, eur=excluded.eur,
-                     btc_usd=excluded.btc_usd,
-                     usd_src=excluded.usd_src, eur_src=excluded.eur_src,
-                     btc_src=excluded.btc_src, backfill=excluded.backfill,
-                     anomaly=excluded.anomaly""",
-                params,
-            )
+        """Сохранить котировки снимка. False — если ignore_existing и всё уже было."""
+        ts = rates.get("ts") or _now_iso()
+        inserted = False
+        for key in CATALOG:
+            value = rates.get(key)
+            if value is None:
+                continue
+            src = rates.get(f"{key}_src")
+            anomaly = int(rates.get(f"{key}_anomaly", rates.get("anomaly", 0)) or 0)
+            params = (date, slot, key, float(value), src, ts, backfill, anomaly)
+            if ignore_existing:
+                cur = await self.conn.execute(
+                    """INSERT OR IGNORE INTO quotes
+                       (date, slot, asset, value, src, ts, backfill, anomaly)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    params,
+                )
+            else:
+                cur = await self.conn.execute(
+                    """INSERT INTO quotes
+                       (date, slot, asset, value, src, ts, backfill, anomaly)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(date, slot, asset) DO UPDATE SET
+                         value=excluded.value, src=excluded.src, ts=excluded.ts,
+                         backfill=excluded.backfill, anomaly=excluded.anomaly""",
+                    params,
+                )
+            inserted = inserted or cur.rowcount > 0
         await self.conn.commit()
-        return cur.rowcount > 0
+        return inserted
+
+    def _rows_to_snapshot(self, rows: list[aiosqlite.Row]) -> dict | None:
+        if not rows:
+            return None
+        out = {
+            "date": rows[0]["date"],
+            "slot": rows[0]["slot"],
+            "ts": max(r["ts"] for r in rows),
+            "backfill": max(int(r["backfill"] or 0) for r in rows),
+            "anomaly": max(int(r["anomaly"] or 0) for r in rows),
+        }
+        for r in rows:
+            out[r["asset"]] = r["value"]
+            out[f"{r['asset']}_src"] = r["src"]
+            out[f"{r['asset']}_anomaly"] = int(r["anomaly"] or 0)
+        return out
 
     async def get_snapshot(self, date: str, slot: str) -> dict | None:
         async with self.conn.execute(
-            "SELECT * FROM snapshots WHERE date=? AND slot=?", (date, slot)
+            """SELECT date, slot, asset, value, src, ts, backfill, anomaly
+               FROM quotes WHERE date=? AND slot=? ORDER BY asset""",
+            (date, slot),
         ) as cur:
-            row = await cur.fetchone()
-            return dict(row) if row else None
+            return self._rows_to_snapshot(await cur.fetchall())
 
     async def get_range(self, start_date: str) -> list[dict]:
         async with self.conn.execute(
-            "SELECT * FROM snapshots WHERE date >= ? ORDER BY date, slot",
+            """SELECT date, slot, asset, value, src, ts, backfill, anomaly
+               FROM quotes WHERE date >= ? ORDER BY date, slot, asset""",
             (start_date,),
         ) as cur:
-            return [dict(r) for r in await cur.fetchall()]
+            quotes = await cur.fetchall()
+        grouped: dict[tuple[str, str], list[aiosqlite.Row]] = {}
+        for r in quotes:
+            grouped.setdefault((r["date"], r["slot"]), []).append(r)
+        out = []
+        for rows in grouped.values():
+            snap = self._rows_to_snapshot(rows)
+            if snap:
+                out.append(snap)
+        return out
 
     async def count_snapshots(self) -> int:
-        async with self.conn.execute("SELECT COUNT(*) FROM snapshots") as cur:
+        async with self.conn.execute(
+            "SELECT COUNT(*) FROM (SELECT DISTINCT date, slot FROM quotes)"
+        ) as cur:
             return (await cur.fetchone())[0]
 
     async def last_snapshot(self) -> dict | None:
         async with self.conn.execute(
-            "SELECT * FROM snapshots ORDER BY date DESC, slot DESC LIMIT 1"
+            "SELECT date, slot FROM quotes ORDER BY date DESC, slot DESC LIMIT 1"
         ) as cur:
             row = await cur.fetchone()
-            return dict(row) if row else None
+        if not row:
+            return None
+        return await self.get_snapshot(row["date"], row["slot"])
+
+    # ---------- отслеживаемые активы ----------
+
+    async def tracked_assets(self) -> list[str]:
+        async with self.conn.execute("SELECT asset FROM tracked_assets") as cur:
+            got = {r["asset"] for r in await cur.fetchall()}
+        if not got:
+            for key in DEFAULT_TRACKED:
+                await self.conn.execute(
+                    "INSERT OR IGNORE INTO tracked_assets (asset) VALUES (?)", (key,)
+                )
+            await self.conn.commit()
+            got = set(DEFAULT_TRACKED)
+        return [key for key in CATALOG if key in got]
+
+    async def set_tracked(self, asset: str, enabled: bool) -> None:
+        if enabled:
+            await self.conn.execute(
+                "INSERT OR IGNORE INTO tracked_assets (asset) VALUES (?)", (asset,)
+            )
+        else:
+            await self.conn.execute(
+                "DELETE FROM tracked_assets WHERE asset=?", (asset,)
+            )
+        await self.conn.commit()
 
     # ---------- подписчики ----------
 

@@ -1,23 +1,27 @@
 """Открытые источники курсов для РБ.
 
-USD/EUR: биржевые цены последних сделок БВФБ (bcse.by),
-         запасной вариант - официальный курс НБРБ (api.nbrb.by).
-BTC:     BYNEX (bynex.io) - пара BTC/USD с белорусской криптобиржи.
-         Публичного API нет, но фронтенд ходит в открытый JSON
-         /exchange/ru/api/rate/market - его и используем.
-         Запасной вариант - Binance BTCUSDT, затем CoinGecko.
+USD/EUR/RUB/CNY: биржевые цены последних сделок БВФБ (bcse.by),
+                 запасной вариант - официальные курсы НБРБ (api.nbrb.by).
+Остальной фиат:  официальные курсы НБРБ.
+BTC/USD:         BYNEX (bynex.io) - пара BTC-USD.
+Остальная крипта: Binance (USDT), запасной вариант - CoinGecko.
+Все значения хранятся за 1 единицу валюты (RUB/CNY на бирже котируются лотами).
 
 Парсеры вынесены в чистые функции (parse_*) — покрываются тестами на фикстурах.
 """
 from __future__ import annotations
 
 import html
+import json
 import logging
 import re
 import time
 from datetime import datetime, timezone
+from typing import Iterable, Sequence
 
 import aiohttp
+
+from .assets import CATALOG
 
 log = logging.getLogger(__name__)
 
@@ -28,15 +32,18 @@ BCSE_URL = "https://www.bcse.by/ru/currencyemarket/rates"
 NBRB_URL = "https://api.nbrb.by/exrates/rates?periodicity=0"
 NBRB_DYNAMICS_URL = "https://api.nbrb.by/exrates/rates/dynamics/{cur_id}"
 BYNEX_URL = "https://bynex.io/exchange/ru/api/rate/market"
-BINANCE_URL = "https://api.binance.com/api/v3/ticker/price?symbol=BTCUSDT"
+BINANCE_TICKER_URL = "https://api.binance.com/api/v3/ticker/price"
 BINANCE_KLINES_URL = "https://api.binance.com/api/v3/klines"
-COINGECKO_URL = "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd"
-COINGECKO_RANGE_URL = "https://api.coingecko.com/api/v3/coins/bitcoin/market_chart/range"
+COINGECKO_URL = "https://api.coingecko.com/api/v3/simple/price"
+COINGECKO_RANGE_URL = "https://api.coingecko.com/api/v3/coins/{coin_id}/market_chart/range"
 
-NBRB_CUR_ID = {"usd": 431, "eur": 451}
+# БВФБ котирует RUB лотом 100, CNY — лотом 10
+BCSE_SCALES = {"USD": 1, "EUR": 1, "RUB": 100, "CNY": 10}
+NBRB_MAP = {"USD": "usd", "EUR": "eur", "RUB": "rub", "CNY": "cny",
+            "GBP": "gbp", "PLN": "pln", "UAH": "uah", "KZT": "kzt"}
 
-# кэш /now
-_cache: dict = {"ts": 0.0, "rates": None}
+# кэш /now: ключ -> (monotonic, rates)
+_cache: dict[tuple, tuple[float, dict]] = {}
 
 
 def _num(text: str) -> float:
@@ -45,30 +52,31 @@ def _num(text: str) -> float:
 
 
 def parse_bcse(page: str) -> dict[str, float]:
-    """Цены последних сделок USD/BYN_TOD и EUR/BYN_TOD из бегущей строки bcse.by."""
+    """Цены последних сделок БВФБ: USD/EUR/RUB/CNY к BYN за 1 единицу."""
     page = html.unescape(page)
     out: dict[str, float] = {}
-    for cur in ("USD", "EUR"):
+    for cur, scale in BCSE_SCALES.items():
         m = re.search(
             rf"{cur}/BYN_TOD</a>.*?text-secondary\">\s*([\d\s.,\xa0]+?)\s*<",
             page,
             re.S,
         )
         if m:
-            out[cur.lower()] = _num(m.group(1))
-    if "usd" not in out or "eur" not in out:
+            out[cur.lower()] = _num(m.group(1)) / scale
+    if not out:
         raise ValueError("Не удалось разобрать курсы БВФБ")
     return out
 
 
 def parse_nbrb(data: list[dict]) -> dict[str, float]:
+    """Официальные курсы НБРБ за 1 единицу валюты."""
     out: dict[str, float] = {}
     for item in data:
-        ab = item.get("Cur_Abbreviation")
-        if ab in ("USD", "EUR"):
-            out[ab.lower()] = item["Cur_OfficialRate"] / item["Cur_Scale"]
-    if "usd" not in out or "eur" not in out:
-        raise ValueError("НБРБ не вернул USD/EUR")
+        key = NBRB_MAP.get(item.get("Cur_Abbreviation"))
+        if key:
+            out[key] = item["Cur_OfficialRate"] / item["Cur_Scale"]
+    if not out:
+        raise ValueError("НБРБ не вернул поддерживаемые валюты")
     return out
 
 
@@ -98,104 +106,158 @@ async def fetch_bynex(session: aiohttp.ClientSession) -> dict[str, float]:
         return parse_bynex(await resp.json(content_type=None))
 
 
-async def fetch_btc_fallback(session: aiohttp.ClientSession) -> tuple[float, str]:
-    try:
-        async with session.get(BINANCE_URL) as resp:
-            resp.raise_for_status()
-            data = await resp.json()
-        return float(data["price"]), "binance"
-    except Exception as e:  # noqa: BLE001
-        log.warning("Binance недоступен (%s), пробую CoinGecko", e)
-    async with session.get(COINGECKO_URL, headers=UA) as resp:
+async def fetch_binance_prices(session: aiohttp.ClientSession,
+                               symbols: Iterable[str]) -> dict[str, float]:
+    payload = json.dumps(sorted(set(symbols)), separators=(",", ":"))
+    async with session.get(BINANCE_TICKER_URL, params={"symbols": payload}) as resp:
         resp.raise_for_status()
         data = await resp.json()
-    return float(data["bitcoin"]["usd"]), "coingecko"
+    return {item["symbol"]: float(item["price"]) for item in data}
 
 
-async def collect_rates(include_fx: bool = True) -> dict:
-    """Собрать курсы. include_fx=False — только BTC (выходные: БВФБ закрыта).
+async def fetch_coingecko_prices(session: aiohttp.ClientSession,
+                                 ids: Iterable[str]) -> dict[str, float]:
+    async with session.get(COINGECKO_URL, headers=UA, params={
+        "ids": ",".join(sorted(set(ids))), "vs_currencies": "usd",
+    }) as resp:
+        resp.raise_for_status()
+        data = await resp.json()
+    return {key: float(item["usd"]) for key, item in data.items()
+            if isinstance(item, dict) and item.get("usd") is not None}
 
-    Бросает исключение, только если нужные источники недоступны.
+
+async def collect_rates(assets: Sequence[str], include_fx: bool = True) -> dict:
+    """Собрать курсы выбранных активов.
+
+    include_fx=False — выходной: фиат не запрашиваем, только крипту.
+    Возвращает плоский dict: {asset: value, "asset_src": src, "ts": ...}.
     """
+    keys = [k for k in assets if k in CATALOG]
+    quotes: dict[str, tuple[float, str]] = {}
+    fx_error = False
+
     async with aiohttp.ClientSession(timeout=TIMEOUT) as session:
-        usd = eur = None
-        fx_src = None
-        if include_fx:
+        fiat = [k for k in keys if CATALOG[k].kind == "fiat"]
+        if fiat and include_fx:
+            bcse: dict[str, float] = {}
             try:
-                fx = await fetch_bcse(session)
-                usd, eur = fx["usd"], fx["eur"]
-                fx_src = "bcse"
+                bcse = await fetch_bcse(session)
             except Exception as e:  # noqa: BLE001
-                log.warning("БВФБ недоступен (%s), беру официальный курс НБРБ", e)
-                fx = await fetch_nbrb(session)
-                usd, eur = fx["usd"], fx["eur"]
-                fx_src = "nbrb"
+                log.warning("БВФБ недоступен (%s)", e)
+            for key in fiat:
+                code = (CATALOG[key].bcse_code or "").lower()
+                if code and code in bcse:
+                    quotes[key] = (bcse[code], "bcse")
 
-        btc_usd = None
-        try:
-            btc = await fetch_bynex(session)
-            btc_usd = btc["btc_usd"]
-            btc_src = "bynex"
-        except Exception as e:  # noqa: BLE001
-            log.warning("BYNEX недоступен (%s), беру Binance/CoinGecko", e)
-            btc_usd, btc_src = await fetch_btc_fallback(session)
+            missing = [k for k in fiat if k not in quotes]
+            if missing:
+                try:
+                    nbrb = await fetch_nbrb(session)
+                except Exception as e:  # noqa: BLE001
+                    log.warning("НБРБ недоступен (%s)", e)
+                    nbrb = {}
+                for key in missing:
+                    if key in nbrb:
+                        quotes[key] = (nbrb[key], "nbrb")
 
-    return {
-        "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "usd": usd,
-        "eur": eur,
-        "btc_usd": btc_usd,
-        "usd_src": fx_src,
-        "eur_src": fx_src,
-        "btc_src": btc_src,
-    }
+            if not any(k in quotes for k in fiat):
+                fx_error = True
+
+        crypto = [k for k in keys if CATALOG[k].kind == "crypto"]
+        btc = next((k for k in crypto if CATALOG[k].bynex), None)
+        if btc:
+            try:
+                bynex = await fetch_bynex(session)
+                quotes[btc] = (bynex["btc_usd"], "bynex")
+            except Exception as e:  # noqa: BLE001
+                log.warning("BYNEX недоступен (%s), беру Binance/CoinGecko", e)
+
+        binance_assets = {
+            k: CATALOG[k].binance for k in crypto
+            if k not in quotes and CATALOG[k].binance
+        }
+        if binance_assets:
+            try:
+                prices = await fetch_binance_prices(session, binance_assets.values())
+                for key, symbol in binance_assets.items():
+                    if symbol in prices:
+                        quotes[key] = (prices[symbol], "binance")
+            except Exception as e:  # noqa: BLE001
+                log.warning("Binance недоступен (%s), пробую CoinGecko", e)
+
+        cg_assets = {
+            k: CATALOG[k].coingecko for k in crypto
+            if k not in quotes and CATALOG[k].coingecko
+        }
+        if cg_assets:
+            try:
+                prices = await fetch_coingecko_prices(session, cg_assets.values())
+                for key, coin_id in cg_assets.items():
+                    if coin_id in prices:
+                        quotes[key] = (prices[coin_id], "coingecko")
+            except Exception as e:  # noqa: BLE001
+                log.warning("CoinGecko недоступен (%s)", e)
+
+    if not quotes:
+        # выходной и в отслеживании только валюты — снимать нечего
+        if not include_fx and not any(CATALOG[k].kind == "crypto" for k in keys):
+            return {"ts": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        raise RuntimeError("Не удалось получить ни одного курса")
+
+    out: dict = {"ts": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    for key, (value, src) in quotes.items():
+        out[key] = value
+        out[f"{key}_src"] = src
+    if fx_error:
+        out["fx_error"] = 1
+    return out
 
 
-async def collect_rates_cached(ttl: int = 60, include_fx: bool = True) -> dict:
+async def collect_rates_cached(ttl: int = 60, assets: Sequence[str] = (),
+                               include_fx: bool = True) -> dict:
     """/now с кэшем, чтобы не спамить источники."""
+    cache_key = (tuple(sorted(set(assets))), include_fx)
     now = time.monotonic()
-    if _cache["rates"] is not None and now - _cache["ts"] < ttl:
-        return _cache["rates"]
-    rates = await collect_rates(include_fx=include_fx)
-    _cache.update(ts=now, rates=rates)
+    entry = _cache.get(cache_key)
+    if entry and now - entry[0] < ttl:
+        return entry[1]
+    rates = await collect_rates(assets, include_fx=include_fx)
+    _cache[cache_key] = (now, rates)
     return rates
+
+
+def clear_cache() -> None:
+    _cache.clear()
 
 
 # ---------- история для бэкфилла ----------
 
-async def fetch_nbrb_history(session: aiohttp.ClientSession, cur: str,
+async def fetch_nbrb_history(session: aiohttp.ClientSession, cur_id: int,
                              start: str, end: str) -> dict[str, float]:
-    """Официальные курсы НБРБ за период: {дата: курс}."""
-    url = NBRB_DYNAMICS_URL.format(cur_id=NBRB_CUR_ID[cur])
+    """Официальные курсы НБРБ за период: {дата: курс за единицу с учётом scale}."""
+    url = NBRB_DYNAMICS_URL.format(cur_id=cur_id)
     async with session.get(url, params={"startdate": start, "enddate": end}) as resp:
         resp.raise_for_status()
         data = await resp.json()
     return {item["Date"][:10]: item["Cur_OfficialRate"] for item in data}
 
 
-async def fetch_binance_hourly(session: aiohttp.ClientSession,
-                               start_ms: int, end_ms: int) -> list[list]:
-    """Часовые свечи BTCUSDT [open_time, open, high, low, close, ...]."""
-    out: list[list] = []
-    cur = start_ms
-    while cur < end_ms:
-        async with session.get(BINANCE_KLINES_URL, params={
-            "symbol": "BTCUSDT", "interval": "1h",
-            "startTime": cur, "endTime": end_ms, "limit": 1000,
-        }) as resp:
-            resp.raise_for_status()
-            batch = await resp.json()
-        if not batch:
-            break
-        out.extend(batch)
-        cur = batch[-1][0] + 3_600_000
-    return out
+async def fetch_binance_daily(session: aiohttp.ClientSession, symbol: str,
+                              start_ms: int, end_ms: int) -> list[list]:
+    """Дневные свечи Binance: [[open_time, open, high, low, close, ...], ...]."""
+    async with session.get(BINANCE_KLINES_URL, params={
+        "symbol": symbol, "interval": "1d",
+        "startTime": start_ms, "endTime": end_ms, "limit": 1000,
+    }) as resp:
+        resp.raise_for_status()
+        return await resp.json()
 
 
-async def fetch_coingecko_daily(session: aiohttp.ClientSession,
+async def fetch_coingecko_daily(session: aiohttp.ClientSession, coin_id: str,
                                 start_ts: int, end_ts: int) -> list[tuple[int, float]]:
-    """Запасная история BTC: [(timestamp_ms, price_usd)] (~дневная гранулярность)."""
-    async with session.get(COINGECKO_RANGE_URL, headers=UA, params={
+    """Запасная история: [(timestamp_ms, price_usd)] (~дневная гранулярность)."""
+    url = COINGECKO_RANGE_URL.format(coin_id=coin_id)
+    async with session.get(url, headers=UA, params={
         "vs_currency": "usd", "from": start_ts, "to": end_ts,
     }) as resp:
         resp.raise_for_status()

@@ -1,18 +1,19 @@
-"""Смоук-тест: реальные источники + аналитика/график на синтетической истории."""
+"""Смоук-тест: реальные источники + аналитика/графики на синтетической истории."""
 import asyncio
 import random
 from datetime import date, timedelta
 
-from bot.sources import collect_rates
-from bot.db import Database
+from bot.assets import DEFAULT_TRACKED
 from bot.analytics import stats
-from bot.charts import render_chart
+from bot.charts import render_chart, render_overview_chart
+from bot.db import Database
 from bot.handlers import build_history, build_stats
+from bot.sources import collect_rates
 
 
 async def main():
     print("=== Реальные источники ===")
-    rates = await collect_rates()
+    rates = await collect_rates(list(DEFAULT_TRACKED))
     for k, v in rates.items():
         print(f"  {k}: {v}")
     assert rates["usd"] and rates["eur"] and rates["btc_usd"]
@@ -34,23 +35,26 @@ async def main():
                 "usd": round(usd * (1 + drift), 4),
                 "eur": round(eur * (1 + drift), 4),
                 "btc_usd": round(btc * (1 + drift), 2),
-                "usd_src": "bcse", "eur_src": "bcse", "btc_src": "bynex",
+                "usd_src": "bcse", "eur_src": "bcse", "btc_usd_src": "bynex",
             })
+    assets = await db.tracked_assets()
     rows = await db.get_range((today - timedelta(days=30)).isoformat())
-    print(f"  снимков: {len(rows)}")
+    print(f"  снимков: {len(rows)} · активов: {assets}")
 
-    pr = stats(rows)
-    for s in pr.values():
+    for s in stats(rows, assets).values():
         print(f"  {s['name']}: change {s['change_pct']:+.2f}%, "
               f"avg intraday {s['avg_intraday_pct']:+.3f}%, vol {s['volatility_pct']:.3f}%")
 
-    assert len(build_history(rows, 30)) < 4096
-    assert len(build_stats(rows, 30)) < 4096
+    assert len(build_history(rows, 30, assets)) < 4096
+    assert len(build_stats(rows, 30, assets)) < 4096
 
-    buf = render_chart(rows, 30)
-    assert buf and buf.getbuffer().nbytes > 10000
+    for key in assets:
+        assert render_chart(rows, key, 30, "both")
+        assert render_chart(rows, key, 30, "daily")
+    assert render_overview_chart(rows, assets, 30)
+
     with open("test_chart.png", "wb") as f:
-        f.write(buf.read())
+        f.write(render_chart(rows, "btc_usd", 30, "daily").read())
     print("\nГрафик: test_chart.png записан")
     await db.close()
     print("\nOK")

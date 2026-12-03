@@ -1,18 +1,13 @@
 """Статистика и динамика курсов.
 
-USD/EUR — в BYN, BTC — в USD (пара BTC/USD).
+Ключи активов — из bot.assets (usd, eur, rub, ..., btc_usd).
 """
 from __future__ import annotations
 
 import math
 from collections import OrderedDict
 
-# актив -> (поле значения, имя, точность, поле источника)
-ASSETS = OrderedDict(
-    usd=("usd", "USD/BYN", 4, "usd_src"),
-    eur=("eur", "EUR/BYN", 4, "eur_src"),
-    btc=("btc_usd", "BTC/USD", 2, "btc_src"),
-)
+from .assets import asset_name, asset_precision
 
 
 def build_days(rows: list[dict]) -> "OrderedDict[str, dict]":
@@ -47,10 +42,11 @@ def asset_series(days, field):
     return morning, evening, intraday
 
 
-def stats(rows: list[dict]) -> dict:
+def stats(rows: list[dict], assets: list[str]) -> dict:
     days = build_days(rows)
     out = {}
-    for key, (field, name, prec, _srcf) in ASSETS.items():
+    for key in assets:
+        field = key
         morning, evening, intraday = asset_series(days, field)
         all_pts = sorted(morning + evening)
         if not all_pts:
@@ -58,7 +54,8 @@ def stats(rows: list[dict]) -> dict:
         lo = min(all_pts, key=lambda p: p[1])
         hi = max(all_pts, key=lambda p: p[1])
         out[key] = {
-            "name": name, "prec": prec, "n_days": len(days),
+            "name": asset_name(key), "prec": asset_precision(key),
+            "n_days": len(days),
             "first": all_pts[0], "last": all_pts[-1],
             "change_pct": (all_pts[-1][1] / all_pts[0][1] - 1) * 100,
             "min": lo, "max": hi,

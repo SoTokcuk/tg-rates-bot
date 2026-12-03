@@ -28,7 +28,7 @@ COMMANDS = [
     BotCommand(command="now", description="Текущие курсы"),
     BotCommand(command="history", description="История утро → вечер"),
     BotCommand(command="stats", description="Статистика и волатильность"),
-    BotCommand(command="chart", description="График динамики"),
+    BotCommand(command="chart", description="График по активу и периоду"),
     BotCommand(command="export", description="CSV со снимками"),
     BotCommand(command="alert", description="Создать алерт по курсу"),
     BotCommand(command="alerts", description="Мои алерты"),

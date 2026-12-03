@@ -1,17 +1,19 @@
-"""Тесты парсеров источников на сохранённых фикстурах."""
+"""Тесты парсеров источников на фикстурах."""
 import json
 from pathlib import Path
 
 import pytest
 
-from bot.sources import parse_bcse, parse_bynex, parse_nbrb, _num
+from bot.sources import _num, parse_bcse, parse_bynex, parse_nbrb
 
 FIX = Path(__file__).parent / "fixtures"
 
 
 def test_parse_bcse():
     out = parse_bcse((FIX / "bcse.html").read_text())
-    assert out == {"usd": 3.0149, "eur": 3.2915}
+    assert out["usd"] == 3.0149
+    assert out["eur"] == 3.2915
+    assert out["rub"] == pytest.approx(0.036636)
 
 
 def test_parse_bcse_broken():
@@ -21,20 +23,37 @@ def test_parse_bcse_broken():
 
 def test_parse_bcse_nbsp():
     page = (FIX / "bcse.html").read_text().replace("3.0149", "3&#xA0;014.9")
-    # html.unescape превратит &#xA0; в неразрывный пробел — парсер должен его съесть
+    # html.unescape превращает &#xA0; в пробел, затем _num убирает пробел
     out = parse_bcse(page)
     assert out["usd"] == 3014.9
 
 
+def test_parse_bcse_rub_cny_scaled():
+    page = (
+        '<a href="#">RUB/BYN_TOD</a><span class="text-secondary"> 3.6621 </span>'
+        '<a href="#">CNY/BYN_TOD</a><span class="text-secondary"> 4.5518 </span>'
+    )
+    out = parse_bcse(page)
+    assert out["rub"] == pytest.approx(0.036621)
+    assert out["cny"] == pytest.approx(0.45518)
+
+
 def test_parse_nbrb():
     out = parse_nbrb(json.loads((FIX / "nbrb.json").read_text()))
-    assert out == {"usd": 3.0065, "eur": 3.2955}
+    assert out["usd"] == 3.0065
+    assert out["eur"] == 3.2955
 
 
 def test_parse_nbrb_scale():
-    data = [{"Cur_Abbreviation": "USD", "Cur_Scale": 100, "Cur_OfficialRate": 300.65},
-            {"Cur_Abbreviation": "EUR", "Cur_Scale": 1, "Cur_OfficialRate": 3.3}]
-    assert parse_nbrb(data)["usd"] == pytest.approx(3.0065)
+    data = [
+        {"Cur_Abbreviation": "USD", "Cur_Scale": 100, "Cur_OfficialRate": 300.65},
+        {"Cur_Abbreviation": "RUB", "Cur_Scale": 100, "Cur_OfficialRate": 3.6621},
+        {"Cur_Abbreviation": "CNY", "Cur_Scale": 10, "Cur_OfficialRate": 4.5518},
+    ]
+    out = parse_nbrb(data)
+    assert out["usd"] == pytest.approx(3.0065)
+    assert out["rub"] == pytest.approx(0.036621)
+    assert out["cny"] == pytest.approx(0.45518)
 
 
 def test_parse_bynex():
